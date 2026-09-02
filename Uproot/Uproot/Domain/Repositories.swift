@@ -4,10 +4,16 @@ protocol AppRepository: Sendable {
     func list() async throws -> [InstalledApp]
     func findByPath(_ path: String) async throws -> InstalledApp
     func findByBundleID(_ bundleID: String) async throws -> InstalledApp
+    func ownership() async -> AppOwnership
+}
+
+struct AppOwnership: Sendable, Equatable {
+    var installedIDs: Set<String> = []
+    var sharedEmbeddedIDs: Set<String> = []
 }
 
 protocol ResidualRepository: Sendable {
-    func scan(app: InstalledApp) async throws -> [ResidualFile]
+    func scan(app: InstalledApp, ownership: AppOwnership) async throws -> [ResidualFile]
 }
 
 protocol CacheRepository: Sendable {

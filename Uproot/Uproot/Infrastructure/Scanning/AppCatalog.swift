@@ -10,6 +10,8 @@ actor AppCatalog: AppRepository {
 
     private var byPath: [String: InstalledApp] = [:]
     private var byID: [String: InstalledApp] = [:]
+    private var installedIDs: Set<String> = []
+    private var sharedEmbeddedIDs: Set<String> = []
 
     init(
         policy: PathPolicy,
@@ -42,28 +44,40 @@ actor AppCatalog: AppRepository {
         }
 
         let policy = self.policy
-        var loaded = [InstalledApp?](repeating: nil, count: paths.count)
-        await withTaskGroup(of: (Int, InstalledApp?).self) { group in
+        var loaded = [(app: InstalledApp, embedded: [String])?](repeating: nil, count: paths.count)
+        await withTaskGroup(of: (Int, InstalledApp?, [String]).self) { group in
             for (index, path) in paths.enumerated() {
                 group.addTask {
-                    (index, Self.load(path: path, policy: policy))
+                    guard let app = Self.load(path: path, policy: policy) else {
+                        return (index, nil, [])
+                    }
+                    return (index, app, EmbeddedBundles.identifiers(inBundle: app.path))
                 }
             }
-            for await (index, app) in group {
-                loaded[index] = app
+            for await (index, app, embedded) in group {
+                guard let app else { continue }
+                loaded[index] = (app, embedded)
             }
         }
 
         var result: [InstalledApp] = []
-        for app in loaded {
-            guard let app, !app.bundleID.isEmpty else { continue }
-            if SystemPolicy.isUndeletableApp(appPath: app.path, protection: protection) { continue }
-            result.append(app)
+        var owners: [String: Int] = [:]
+        var identifiers = Set<String>()
+        for entry in loaded {
+            guard let entry, !entry.app.bundleID.isEmpty else { continue }
+            identifiers.insert(entry.app.bundleID)
+            for identifier in Set(entry.embedded) {
+                owners[identifier, default: 0] += 1
+            }
+            if SystemPolicy.isUndeletableApp(appPath: entry.app.path, protection: protection) { continue }
+            result.append(entry.app)
         }
         result.sort { $0.name.lowercased() < $1.name.lowercased() }
 
         byPath = Dictionary(result.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         byID = Dictionary(result.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
+        installedIDs = identifiers
+        sharedEmbeddedIDs = Set(owners.filter { $0.value > 1 }.map(\.key))
         return result
     }
 
@@ -95,6 +109,13 @@ actor AppCatalog: AppRepository {
             throw CleanerError.appNotFound(bundleID)
         }
         return app
+    }
+
+    func ownership() -> AppOwnership {
+        AppOwnership(
+            installedIDs: installedIDs.union(byID.keys),
+            sharedEmbeddedIDs: sharedEmbeddedIDs
+        )
     }
 
     private func withinRoots(_ path: String) -> Bool {

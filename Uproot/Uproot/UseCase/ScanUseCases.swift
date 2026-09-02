@@ -18,13 +18,14 @@ struct ScanResidualsUseCase: Sendable {
         }
         let apps = self.apps
         let residuals = self.residuals
+        let ownership = await apps.ownership()
 
         var results = [ScanResult?](repeating: nil, count: appPaths.count)
         try await withThrowingTaskGroup(of: (Int, ScanResult).self) { group in
             for (index, path) in appPaths.enumerated() {
                 group.addTask {
                     let app = try await apps.findByPath(path)
-                    let files = try await residuals.scan(app: app)
+                    let files = try await residuals.scan(app: app, ownership: ownership)
                     return (index, ScanResult(appName: app.name, bundleID: app.bundleID, residuals: files))
                 }
             }

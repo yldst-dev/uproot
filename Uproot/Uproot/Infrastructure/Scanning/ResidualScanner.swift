@@ -9,6 +9,7 @@ struct ResidualScanner: ResidualRepository {
         let template: String
         let category: ResidualCategory
         let glob: Bool
+        var guarded: Bool = false
     }
 
     static let rules: [Rule] = [
@@ -26,8 +27,10 @@ struct ResidualScanner: ResidualRepository {
         Rule(template: "~/Library/Logs/{name}", category: .logs, glob: false),
         Rule(template: "~/Library/Saved Application State/{id}.savedState", category: .other, glob: false),
         Rule(template: "~/Library/Containers/{id}", category: .containers, glob: false),
+        Rule(template: "~/Library/Containers/{id}.*", category: .containers, glob: true, guarded: true),
         Rule(template: "~/Library/Group Containers/*{id}*", category: .containers, glob: true),
         Rule(template: "~/Library/Application Scripts/{id}", category: .containers, glob: false),
+        Rule(template: "~/Library/Application Scripts/{id}.*", category: .containers, glob: true, guarded: true),
         Rule(template: "~/Library/LaunchAgents/*{id}*", category: .launchAgent, glob: true),
         Rule(template: "~/Library/StartupItems/*{name}*", category: .launchAgent, glob: true),
         Rule(template: "/Library/Application Support/{id}", category: .support, glob: false),
@@ -45,7 +48,7 @@ struct ResidualScanner: ResidualRepository {
         Rule(template: "/private/tmp/{name}*", category: .other, glob: true),
     ]
 
-    func scan(app: InstalledApp) async throws -> [ResidualFile] {
+    func scan(app: InstalledApp, ownership: AppOwnership) async throws -> [ResidualFile] {
         var candidates: [String: ResidualCategory] = [:]
 
         let bundlePath = PathPolicy.lexicallyClean(app.path)
@@ -53,8 +56,9 @@ struct ResidualScanner: ResidualRepository {
             candidates[bundlePath] = .bundle
         }
 
+        let ids = Self.identifiers(for: app, ownership: ownership)
         for rule in Self.rules {
-            for path in expand(rule, app: app) where candidates[path] == nil {
+            for path in expand(rule, app: app, ids: ids, ownership: ownership) where candidates[path] == nil {
                 candidates[path] = rule.category
             }
         }
@@ -97,15 +101,53 @@ struct ResidualScanner: ResidualRepository {
         }
     }
 
-    private func expand(_ rule: Rule, app: InstalledApp) -> [String] {
+    static func identifiers(for app: InstalledApp, ownership: AppOwnership) -> [String] {
         var out: [String] = []
-        for token in tokens(rule, app: app) {
+        var seen = Set<String>()
+        if !app.bundleID.isEmpty {
+            out.append(app.bundleID)
+            seen.insert(app.bundleID)
+        }
+        for identifier in EmbeddedBundles.identifiers(inBundle: PathPolicy.lexicallyClean(app.path)) {
+            guard !identifier.isEmpty else { continue }
+            guard !ownership.installedIDs.contains(identifier) else { continue }
+            guard !ownership.sharedEmbeddedIDs.contains(identifier) else { continue }
+            guard seen.insert(identifier).inserted else { continue }
+            out.append(identifier)
+        }
+        return out
+    }
+
+    static func claimedByOtherApp(_ name: String, ownID: String, installed: Set<String>) -> Bool {
+        for other in installed where other != ownID && !other.isEmpty {
+            if name == other || name.hasPrefix(other + ".") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func expand(_ rule: Rule, app: InstalledApp, ids: [String], ownership: AppOwnership) -> [String] {
+        if rule.guarded, ownership.installedIDs.isEmpty {
+            return []
+        }
+        var out: [String] = []
+        for token in tokens(rule, app: app, ids: ids) {
             let raw = rule.template
                 .replacingOccurrences(of: "{id}", with: token)
                 .replacingOccurrences(of: "{name}", with: token)
             let path = policy.expand(raw)
             if rule.glob {
-                out.append(contentsOf: Globber.glob(path))
+                for match in Globber.glob(path) {
+                    if rule.guarded, Self.claimedByOtherApp(
+                        (match as NSString).lastPathComponent,
+                        ownID: app.bundleID,
+                        installed: ownership.installedIDs
+                    ) {
+                        continue
+                    }
+                    out.append(match)
+                }
             } else if DiskMetrics.exists(path) {
                 out.append(PathPolicy.lexicallyClean(path))
             }
@@ -113,12 +155,14 @@ struct ResidualScanner: ResidualRepository {
         return out
     }
 
-    private func tokens(_ rule: Rule, app: InstalledApp) -> [String] {
+    private func tokens(_ rule: Rule, app: InstalledApp, ids: [String]) -> [String] {
         let usesID = rule.template.contains("{id}")
         let usesName = rule.template.contains("{name}")
         var out: [String] = []
-        if usesID, !app.bundleID.isEmpty {
-            out.append(Self.escapeToken(app.bundleID, glob: rule.glob))
+        if usesID {
+            for identifier in ids {
+                out.append(Self.escapeToken(identifier, glob: rule.glob))
+            }
         }
         if usesName {
             let name = app.name.trimmingCharacters(in: .whitespaces)

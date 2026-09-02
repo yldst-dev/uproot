@@ -31,7 +31,7 @@ import Testing
         try touch(home + "/Library/Logs/Example/run.log", size: 30)
         try touch(home + "/Library/Caches/com.other.app/blob", size: 900)
 
-        let files = try await ResidualScanner(policy: temp.policy).scan(app: app)
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: AppOwnership(installedIDs: [app.bundleID]))
         let found = index(files)
 
         let expected: [String: ResidualCategory] = [
@@ -75,7 +75,7 @@ import Testing
         )
         try mkdir(temp.home + "/Library/Caches/Go")
 
-        let files = try await ResidualScanner(policy: temp.policy).scan(app: app)
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: AppOwnership(installedIDs: [app.bundleID]))
         #expect(index(files)[temp.home + "/Library/Caches/Go"] == nil,
                 "two-letter app name should not be used as a match token")
     }
@@ -97,7 +97,7 @@ import Testing
             installedAt: nil
         )
 
-        let files = try await ResidualScanner(policy: temp.policy).scan(app: app)
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: AppOwnership(installedIDs: [app.bundleID]))
         for file in files where file.path == "/System/Applications/Mail.app" {
             #expect(file.protected, "system app bundle must be marked protected")
         }
@@ -116,5 +116,225 @@ import Testing
 
         let matches = Globber.glob(temp.home + "/Library/LaunchAgents/*" + Globber.escape("com.example.app") + "*")
         #expect(matches == [temp.home + "/Library/LaunchAgents/com.example.app.helper.plist"])
+    }
+
+    @Test func scanFindsExtensionResidualsFromEmbeddedBundles() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let mainID = "com.userscripts.macos"
+        let extensionID = "com.userscripts.macos.Userscripts-Mac-Safari-Extension"
+
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Userscripts.app",
+            values: ["CFBundleIdentifier": mainID, "CFBundleName": "Userscripts"]
+        )
+        try writePlistBundle(
+            in: appPath + "/Contents/PlugIns",
+            name: "Userscripts Safari Extension.appex",
+            values: ["CFBundleIdentifier": extensionID]
+        )
+
+        try mkdir(home + "/Library/Containers/" + mainID)
+        try touch(home + "/Library/Containers/" + extensionID + "/Data/blob", size: 300)
+        try mkdir(home + "/Library/Application Scripts/" + extensionID)
+
+        let app = InstalledApp(
+            name: "Userscripts",
+            bundleID: mainID,
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: AppOwnership(installedIDs: [mainID]))
+        let found = index(files)
+
+        for path in [
+            home + "/Library/Containers/" + mainID,
+            home + "/Library/Containers/" + extensionID,
+            home + "/Library/Application Scripts/" + extensionID,
+        ] {
+            let file = try #require(found[path], "missing \(path)")
+            #expect(file.category == .containers, "\(path) category")
+        }
+    }
+
+    @Test func embeddedIdentifiersCoverPluginsHelpersAndNestedBundles() throws {
+        let temp = try TempHome()
+        let appPath = try writePlistBundle(
+            in: temp.home + "/Applications",
+            name: "Host.app",
+            values: ["CFBundleIdentifier": "com.example.host"]
+        )
+        try writePlistBundle(in: appPath + "/Contents/PlugIns", name: "Share.appex",
+                             values: ["CFBundleIdentifier": "com.example.host.share"])
+        try writePlistBundle(in: appPath + "/Contents/XPCServices", name: "Worker.xpc",
+                             values: ["CFBundleIdentifier": "com.example.host.worker"])
+        try writePlistBundle(in: appPath + "/Contents/Library/LoginItems", name: "Launcher.app",
+                             values: ["CFBundleIdentifier": "com.example.host.launcher"])
+        try writePlistBundle(in: appPath + "/Contents/Helpers", name: "Helper.app",
+                             values: ["CFBundleIdentifier": "com.example.host.helper"])
+        try writePlistBundle(in: appPath + "/Contents/MacOS", name: "Inner.app",
+                             values: ["CFBundleIdentifier": "com.example.host.inner"])
+        try writePlistBundle(in: appPath + "/Contents/Frameworks", name: "Embedded.app",
+                             values: ["CFBundleIdentifier": "com.example.host.embedded"])
+        try writePlistBundle(in: appPath + "/Contents/Helpers/Helper.app/Contents/XPCServices",
+                             name: "Deep.xpc",
+                             values: ["CFBundleIdentifier": "com.example.host.helper.deep"])
+
+        let found = Set(EmbeddedBundles.identifiers(inBundle: appPath))
+        #expect(found == [
+            "com.example.host.share",
+            "com.example.host.worker",
+            "com.example.host.launcher",
+            "com.example.host.helper",
+            "com.example.host.inner",
+            "com.example.host.embedded",
+            "com.example.host.helper.deep",
+        ])
+    }
+
+    @Test func prefixGlobSkipsContainersOwnedByOtherApps() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Chrome.app",
+            values: ["CFBundleIdentifier": "com.google.Chrome"]
+        )
+        try mkdir(home + "/Library/Containers/com.google.Chrome.helper")
+        try mkdir(home + "/Library/Containers/com.google.Chrome.canary")
+        try mkdir(home + "/Library/Containers/com.google.Chrome.canary.helper")
+
+        let app = InstalledApp(
+            name: "Chrome",
+            bundleID: "com.google.Chrome",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let files = try await ResidualScanner(policy: temp.policy).scan(
+            app: app,
+            ownership: AppOwnership(installedIDs: ["com.google.Chrome", "com.google.Chrome.canary"])
+        )
+        let found = index(files)
+
+        #expect(found[home + "/Library/Containers/com.google.Chrome.helper"] != nil,
+                "extension container of the scanned app should match")
+        #expect(found[home + "/Library/Containers/com.google.Chrome.canary"] == nil,
+                "another installed app must not be swept in")
+        #expect(found[home + "/Library/Containers/com.google.Chrome.canary.helper"] == nil,
+                "extension container of another installed app must not be swept in")
+    }
+
+    @Test func prefixGlobStaysOffWhenInstalledAppsAreUnknown() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Chrome.app",
+            values: ["CFBundleIdentifier": "com.google.Chrome"]
+        )
+        try mkdir(home + "/Library/Containers/com.google.Chrome")
+        try mkdir(home + "/Library/Containers/com.google.Chrome.helper")
+
+        let app = InstalledApp(
+            name: "Chrome",
+            bundleID: "com.google.Chrome",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: AppOwnership())
+        let found = index(files)
+
+        #expect(found[home + "/Library/Containers/com.google.Chrome"] != nil,
+                "exact container rule still applies")
+        #expect(found[home + "/Library/Containers/com.google.Chrome.helper"] == nil,
+                "guarded rules must stay off without a known app list")
+    }
+
+    @Test func embeddedIdentifierOfAnotherInstalledAppIsIgnored() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Launcher.app",
+            values: ["CFBundleIdentifier": "com.example.launcher"]
+        )
+        try writePlistBundle(
+            in: appPath + "/Contents/Helpers",
+            name: "Other.app",
+            values: ["CFBundleIdentifier": "com.other.app"]
+        )
+        try mkdir(home + "/Library/Containers/com.other.app")
+
+        let app = InstalledApp(
+            name: "Launcher",
+            bundleID: "com.example.launcher",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let files = try await ResidualScanner(policy: temp.policy).scan(
+            app: app,
+            ownership: AppOwnership(installedIDs: ["com.example.launcher", "com.other.app"])
+        )
+        #expect(index(files)[home + "/Library/Containers/com.other.app"] == nil,
+                "a separately installed app must not be pulled in through an embedded copy")
+    }
+
+    @Test func claimedByOtherAppMatchesExactAndNestedIdentifiers() {
+        let installed: Set<String> = ["com.google.Chrome", "com.google.Chrome.canary"]
+        #expect(ResidualScanner.claimedByOtherApp("com.google.Chrome.canary", ownID: "com.google.Chrome", installed: installed))
+        #expect(ResidualScanner.claimedByOtherApp("com.google.Chrome.canary.helper", ownID: "com.google.Chrome", installed: installed))
+        #expect(!ResidualScanner.claimedByOtherApp("com.google.Chrome.helper", ownID: "com.google.Chrome", installed: installed))
+        #expect(!ResidualScanner.claimedByOtherApp("com.google.Chromecast", ownID: "com.google.Chrome", installed: installed))
+    }
+
+    @Test func embeddedIdentifierSharedBySeveralInstalledAppsIsIgnored() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Keynote.app",
+            values: ["CFBundleIdentifier": "com.apple.iWork.Keynote"]
+        )
+        try writePlistBundle(
+            in: appPath + "/Contents/PlugIns",
+            name: "Accessor.appex",
+            values: ["CFBundleIdentifier": "com.apple.iWork.ExternalResourceAccessor"]
+        )
+        try writePlistBundle(
+            in: appPath + "/Contents/PlugIns",
+            name: "Notify.appex",
+            values: ["CFBundleIdentifier": "com.apple.iWork.Keynote.NotificationServiceExtension"]
+        )
+        try mkdir(home + "/Library/Containers/com.apple.iWork.ExternalResourceAccessor")
+        try mkdir(home + "/Library/Containers/com.apple.iWork.Keynote.NotificationServiceExtension")
+
+        let app = InstalledApp(
+            name: "Keynote",
+            bundleID: "com.apple.iWork.Keynote",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let ownership = AppOwnership(
+            installedIDs: ["com.apple.iWork.Keynote", "com.apple.iWork.Pages"],
+            sharedEmbeddedIDs: ["com.apple.iWork.ExternalResourceAccessor"]
+        )
+        let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: ownership)
+        let found = index(files)
+
+        #expect(found[home + "/Library/Containers/com.apple.iWork.Keynote.NotificationServiceExtension"] != nil,
+                "an extension owned only by this app should match")
+        #expect(found[home + "/Library/Containers/com.apple.iWork.ExternalResourceAccessor"] == nil,
+                "an extension shared with other installed apps must be left alone")
     }
 }
