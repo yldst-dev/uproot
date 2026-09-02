@@ -216,6 +216,7 @@ private struct CachesActionBar: View {
 
     @State private var confirmEntries: [CacheEntry] = []
     @State private var confirmPresented = false
+    @State private var showDeleteDialog = false
 
     var body: some View {
         GlassEffectContainer {
@@ -252,6 +253,16 @@ private struct CachesActionBar: View {
             }
             .padding(14)
             .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .confirmationDialog(
+                "Delete the selected items?",
+                isPresented: $showDeleteDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { launchDelete() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("\(String(localized: "\(caches.checked.count) items")), \(Format.bytes(caches.checkedTotal)). Everything goes to the Trash first.")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -275,7 +286,7 @@ private struct CachesActionBar: View {
     private func startDelete() {
         let unsafe = caches.unsafePicked
         if unsafe.isEmpty {
-            launchDelete()
+            showDeleteDialog = true
             return
         }
         confirmEntries = unsafe

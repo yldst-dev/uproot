@@ -80,6 +80,13 @@ private struct AppListPane: View {
                     description: Text(error)
                 )
                 .frame(maxHeight: .infinity)
+            } else if apps.isLoading, apps.apps.isEmpty {
+                VStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
             } else {
                 appList
             }
@@ -319,6 +326,7 @@ private struct AppsActionBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var runningApps: [(name: String, bundleID: String)] = []
     @State private var showRunningDialog = false
+    @State private var showDeleteDialog = false
 
     var body: some View {
         GlassEffectContainer {
@@ -340,7 +348,7 @@ private struct AppsActionBar: View {
                             .lineLimit(1)
                     }
                     .fixedSize()
-                    Button("Delete Selected") { startDelete() }
+                    Button("Delete Selected") { showDeleteDialog = true }
                         .buttonStyle(.glassProminent)
                         .tint(.red)
                         .disabled(apps.checked.isEmpty || model.deletion.isRunning)
@@ -349,6 +357,16 @@ private struct AppsActionBar: View {
             }
             .padding(14)
             .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .confirmationDialog(
+                "Delete the selected items?",
+                isPresented: $showDeleteDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { startDelete() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("\(selectionSummary), \(Format.bytes(apps.checkedTotal)). Everything goes to the Trash first.")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
