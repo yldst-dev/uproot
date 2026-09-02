@@ -9,7 +9,11 @@ protocol AppRepository: Sendable {
 
 struct AppOwnership: Sendable, Equatable {
     var installedIDs: Set<String> = []
-    var sharedEmbeddedIDs: Set<String> = []
+    var sharedIDs: Set<String> = []
+}
+
+protocol AppGroupProbe: Sendable {
+    func groups(ofBundle path: String) -> [String]
 }
 
 protocol ResidualRepository: Sendable {

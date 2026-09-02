@@ -5,22 +5,25 @@ actor AppCatalog: AppRepository {
     let roots: [String]
     let useSpotlight: Bool
     let protection: any SystemProtectionProbe
+    let appGroups: any AppGroupProbe
 
     static let maxSearchDepth = 3
 
     private var byPath: [String: InstalledApp] = [:]
     private var byID: [String: InstalledApp] = [:]
     private var installedIDs: Set<String> = []
-    private var sharedEmbeddedIDs: Set<String> = []
+    private var sharedIDs: Set<String> = []
 
     init(
         policy: PathPolicy,
         roots: [String]? = nil,
         useSpotlight: Bool = true,
-        protection: any SystemProtectionProbe = FileSystemProtectionProbe()
+        protection: any SystemProtectionProbe = FileSystemProtectionProbe(),
+        appGroups: any AppGroupProbe = CodeSignatureGroups()
     ) {
         self.policy = policy
         self.protection = protection
+        self.appGroups = appGroups
         if let roots {
             self.roots = roots
         } else {
@@ -44,6 +47,7 @@ actor AppCatalog: AppRepository {
         }
 
         let policy = self.policy
+        let appGroups = self.appGroups
         var loaded = [(app: InstalledApp, embedded: [String])?](repeating: nil, count: paths.count)
         await withTaskGroup(of: (Int, InstalledApp?, [String]).self) { group in
             for (index, path) in paths.enumerated() {
@@ -51,7 +55,9 @@ actor AppCatalog: AppRepository {
                     guard let app = Self.load(path: path, policy: policy) else {
                         return (index, nil, [])
                     }
-                    return (index, app, EmbeddedBundles.identifiers(inBundle: app.path))
+                    let owned = EmbeddedBundles.identifiers(inBundle: app.path)
+                        + appGroups.groups(ofBundle: app.path)
+                    return (index, app, owned)
                 }
             }
             for await (index, app, embedded) in group {
@@ -77,7 +83,7 @@ actor AppCatalog: AppRepository {
         byPath = Dictionary(result.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         byID = Dictionary(result.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
         installedIDs = identifiers
-        sharedEmbeddedIDs = Set(owners.filter { $0.value > 1 }.map(\.key))
+        sharedIDs = Set(owners.filter { $0.value > 1 }.map(\.key))
         return result
     }
 
@@ -114,7 +120,7 @@ actor AppCatalog: AppRepository {
     func ownership() -> AppOwnership {
         AppOwnership(
             installedIDs: installedIDs.union(byID.keys),
-            sharedEmbeddedIDs: sharedEmbeddedIDs
+            sharedIDs: sharedIDs
         )
     }
 

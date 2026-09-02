@@ -327,7 +327,7 @@ import Testing
         )
         let ownership = AppOwnership(
             installedIDs: ["com.apple.iWork.Keynote", "com.apple.iWork.Pages"],
-            sharedEmbeddedIDs: ["com.apple.iWork.ExternalResourceAccessor"]
+            sharedIDs: ["com.apple.iWork.ExternalResourceAccessor"]
         )
         let files = try await ResidualScanner(policy: temp.policy).scan(app: app, ownership: ownership)
         let found = index(files)
@@ -336,5 +336,123 @@ import Testing
                 "an extension owned only by this app should match")
         #expect(found[home + "/Library/Containers/com.apple.iWork.ExternalResourceAccessor"] == nil,
                 "an extension shared with other installed apps must be left alone")
+    }
+
+    @Test func scanFindsAppGroupContainersFromEntitlements() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let group = "2BUA8C4S2C.com.example"
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Example.app",
+            values: ["CFBundleIdentifier": "com.example.app"]
+        )
+        try mkdir(home + "/Library/Group Containers/" + group)
+        try mkdir(home + "/Library/Application Scripts/" + group)
+        try touch(home + "/Library/Preferences/group.com.example.plist", size: 20)
+
+        let app = InstalledApp(
+            name: "Example",
+            bundleID: "com.example.app",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let scanner = ResidualScanner(
+            policy: temp.policy,
+            appGroups: StubGroupProbe(groups: [group, "group.com.example"])
+        )
+        let found = index(try await scanner.scan(
+            app: app,
+            ownership: AppOwnership(installedIDs: ["com.example.app"])
+        ))
+
+        for path in [
+            home + "/Library/Group Containers/" + group,
+            home + "/Library/Application Scripts/" + group,
+        ] {
+            let file = try #require(found[path], "missing \(path)")
+            #expect(file.category == .containers, "\(path) category")
+        }
+        let preference = try #require(found[home + "/Library/Preferences/group.com.example.plist"])
+        #expect(preference.category == .preferences)
+    }
+
+    @Test func appGroupSharedWithAnotherInstalledAppIsIgnored() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let shared = "2DC432GLL2.com.example.shared"
+        let own = "2DC432GLL2.com.example.own"
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Example.app",
+            values: ["CFBundleIdentifier": "com.example.app"]
+        )
+        try mkdir(home + "/Library/Group Containers/" + shared)
+        try mkdir(home + "/Library/Group Containers/" + own)
+
+        let app = InstalledApp(
+            name: "Example",
+            bundleID: "com.example.app",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let scanner = ResidualScanner(
+            policy: temp.policy,
+            appGroups: StubGroupProbe(groups: [shared, own])
+        )
+        let found = index(try await scanner.scan(
+            app: app,
+            ownership: AppOwnership(installedIDs: ["com.example.app"], sharedIDs: [shared])
+        ))
+
+        #expect(found[home + "/Library/Group Containers/" + own] != nil,
+                "a group only this app declares should match")
+        #expect(found[home + "/Library/Group Containers/" + shared] == nil,
+                "a group another installed app also declares must be left alone")
+    }
+
+    @Test func guardedPrefixRulesCoverPreferencesStorageAndReceipts() async throws {
+        let temp = try TempHome()
+        let home = temp.home
+        let appPath = try writePlistBundle(
+            in: home + "/Applications",
+            name: "Chrome.app",
+            values: ["CFBundleIdentifier": "com.google.Chrome"]
+        )
+        try touch(home + "/Library/Preferences/com.google.Chrome.app.abcdef.plist", size: 10)
+        try touch(home + "/Library/Preferences/com.google.Chrome.canary.plist", size: 10)
+        try mkdir(home + "/Library/HTTPStorages/com.google.Chrome.helper")
+        try mkdir(home + "/Library/WebKit/com.google.Chrome.helper")
+        try mkdir(home + "/Library/Logs/com.google.Chrome.helper")
+        try touch(home + "/Library/Receipts/com.google.Chrome.bom", size: 10)
+
+        let app = InstalledApp(
+            name: "Chrome",
+            bundleID: "com.google.Chrome",
+            path: appPath,
+            size: 0,
+            iconFile: "",
+            installedAt: nil
+        )
+        let found = index(try await ResidualScanner(policy: temp.policy).scan(
+            app: app,
+            ownership: AppOwnership(installedIDs: ["com.google.Chrome", "com.google.Chrome.canary"])
+        ))
+
+        for path in [
+            home + "/Library/Preferences/com.google.Chrome.app.abcdef.plist",
+            home + "/Library/HTTPStorages/com.google.Chrome.helper",
+            home + "/Library/WebKit/com.google.Chrome.helper",
+            home + "/Library/Logs/com.google.Chrome.helper",
+            home + "/Library/Receipts/com.google.Chrome.bom",
+        ] {
+            #expect(found[path] != nil, "missing \(path)")
+        }
+        #expect(found[home + "/Library/Preferences/com.google.Chrome.canary.plist"] == nil,
+                "preferences of another installed app must not be swept in")
     }
 }

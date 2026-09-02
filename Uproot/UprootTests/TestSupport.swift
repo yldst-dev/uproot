@@ -27,6 +27,14 @@ struct StubProtectionProbe: SystemProtectionProbe {
     }
 }
 
+struct StubGroupProbe: AppGroupProbe {
+    var groups: [String] = []
+
+    func groups(ofBundle path: String) -> [String] {
+        groups
+    }
+}
+
 func touch(_ path: String, size: Int = 0) throws {
     try FileManager.default.createDirectory(
         atPath: (path as NSString).deletingLastPathComponent,
